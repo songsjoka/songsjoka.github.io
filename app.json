@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "75 HARD DUO",
+    "slug": "75-hard-duo",
+    "scheme": "75hardduo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "ios": { "supportsTablet": true, "bundleIdentifier": "com.songsjoka.hardduo" },
+    "android": {
+      "package": "com.songsjoka.hardduo",
+      "versionCode": 1,
+      "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#101012" }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "75 HARD DUO",
+      "shortName": "75 DUO",
+      "themeColor": "#E32636",
+      "backgroundColor": "#101012",
+      "favicon": "./assets/icon.png"
+    }
+  }
+}
