@@ -120,3 +120,66 @@ export async function signedPhotoUrl(path: string | null | undefined): Promise<s
   if (error) return null;
   return data?.signedUrl ?? null;
 }
+
+// ---------- body data (private to the owner) ----------
+
+export type BodyEntry = {
+  measured_on: string;
+  weight_kg: number | null;
+  height_cm: number | null;
+  chest_cm: number | null;
+  waist_cm: number | null;
+  hips_cm: number | null;
+  arm_cm: number | null;
+  thigh_cm: number | null;
+};
+
+export type BodyState = { today: string; current: BodyEntry | null; history: BodyEntry[] };
+
+export type BodyInput = {
+  weight: number | null;
+  height: number | null;
+  chest: number | null;
+  waist: number | null;
+  hips: number | null;
+  arm: number | null;
+  thigh: number | null;
+};
+
+export async function bodyMetrics(): Promise<BodyState> {
+  const { data, error } = await supabase.rpc('body_metrics_state');
+  if (error) throw error;
+  return data as BodyState;
+}
+
+export async function saveBodyMetrics(input: BodyInput): Promise<BodyState> {
+  const { data, error } = await supabase.rpc('save_body_metrics', {
+    p_weight: input.weight, p_height: input.height, p_chest: input.chest,
+    p_waist: input.waist, p_hips: input.hips, p_arm: input.arm, p_thigh: input.thigh,
+  });
+  if (error) throw error;
+  return data as BodyState;
+}
+
+// ---------- AI coach (key stays on the server) ----------
+
+export type CoachResult = { ok: true; reply: string } | { ok: false; code: string };
+
+export async function askCoach(message: string): Promise<CoachResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('coach', { body: { message } });
+    if (error) {
+      const status = (error as any)?.context?.status;
+      if (status === 429) return { ok: false, code: 'rate' };
+      if (status === 503) return { ok: false, code: 'nokey' };
+      if (status === 401) return { ok: false, code: 'auth' };
+      return { ok: false, code: 'server' };
+    }
+    const reply = (data as any)?.reply;
+    if (typeof reply === 'string' && reply.trim()) return { ok: true, reply: reply.trim() };
+    const code = (data as any)?.error;
+    return { ok: false, code: typeof code === 'string' ? code : 'server' };
+  } catch {
+    return { ok: false, code: 'network' };
+  }
+}
