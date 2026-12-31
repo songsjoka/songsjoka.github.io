@@ -6,8 +6,9 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { isSupabaseConfigured, supabase } from './src/lib/supabase';
 import {
-  ChallengeState, TASK_KEYS, createChallenge, joinChallenge, myChallenge, setDisplayName,
-  setMeasurements, setPhoto, setTask, setWater, signIn, signOut, signUp, signedPhotoUrl, uploadPhoto,
+  BodyState, ChallengeState, TASK_KEYS, askCoach, bodyMetrics, createChallenge, joinChallenge,
+  myChallenge, saveBodyMetrics, setDisplayName, setMeasurements, setPhoto, setTask, setWater,
+  signIn, signOut, signUp, signedPhotoUrl, uploadPhoto,
 } from './src/lib/api';
 import { pickPhoto } from './src/lib/photo';
 import { enableReminders, remindersEnabled } from './src/lib/reminders';
@@ -37,11 +38,35 @@ const WEEK: [string, string, string][] = [
   ['Active Recovery', 'مشي وحركة خفيفة', 'بيت'],
 ];
 
-const TABS = ['اليوم', 'التمارين', 'التقدم', 'المنافسة', 'المدرب', 'الإعدادات'];
+const TABS = ['اليوم', 'التمارين', 'الجسم', 'المنافسة', 'المدرب', 'الإعدادات'];
+
+const MEASURES: { key: keyof BodyForm; label: string }[] = [
+  { key: 'chest', label: 'الصدر' },
+  { key: 'waist', label: 'الوسط' },
+  { key: 'hips', label: 'الأرداف' },
+  { key: 'arm', label: 'الذراع' },
+  { key: 'thigh', label: 'الفخذ' },
+];
+
+const COACH_ERROR: Record<string, string> = {
+  nokey: 'المدرب لسه مش متفعل. مفتاح Gemini لسه ما اتضافش على السيرفر.',
+  rate: 'وصلت لحد الرسائل النهاردة. جرّب تاني بكرة.',
+  auth: 'الجلسة انتهت. سجّل دخول تاني.',
+  network: 'مفيش اتصال. جرّب تاني.',
+  server: 'حصلت مشكلة في السيرفر. جرّب تاني بعد شوية.',
+};
+
+type BodyForm = { weight: string; height: string; chest: string; waist: string; hips: string; arm: string; thigh: string };
+const EMPTY_FORM: BodyForm = { weight: '', height: '', chest: '', waist: '', hips: '', arm: '', thigh: '' };
+type ChatLine = { who: 'me' | 'coach'; text: string };
 
 function todayISO() {
   const d = new Date();
   return `${d.getFullYear()}-${`${d.getMonth() + 1}`.padStart(2, '0')}-${`${d.getDate()}`.padStart(2, '0')}`;
+}
+
+function seed(field: keyof BodyForm, value: number | null | undefined) {
+  return value == null ? '' : String(value);
 }
 
 export default function App() {
@@ -56,10 +81,13 @@ export default function App() {
   const [code, setCode] = useState('');
   const [startDate, setStartDate] = useState(todayISO());
   const [name, setName] = useState('');
-  const [weight, setWeight] = useState('');
   const [notes, setNotes] = useState('');
   const [myPhoto, setMyPhoto] = useState<string | null>(null);
   const [partnerPhoto, setPartnerPhoto] = useState<string | null>(null);
+  const [body, setBody] = useState<BodyState | null>(null);
+  const [form, setForm] = useState<BodyForm>(EMPTY_FORM);
+  const [chat, setChat] = useState<ChatLine[]>([]);
+  const [draft, setDraft] = useState('');
 
   const refresh = useCallback(async () => {
     try {
@@ -83,6 +111,26 @@ export default function App() {
     refresh();
   }, [session, refresh]);
 
+  // body data is private and independent of the challenge
+  useEffect(() => {
+    if (!session) { setBody(null); setForm(EMPTY_FORM); return; }
+    bodyMetrics()
+      .then((b) => {
+        setBody(b);
+        const c = b.current;
+        setForm({
+          weight: seed('weight', c?.weight_kg),
+          height: seed('height', c?.height_cm),
+          chest: seed('chest', c?.chest_cm),
+          waist: seed('waist', c?.waist_cm),
+          hips: seed('hips', c?.hips_cm),
+          arm: seed('arm', c?.arm_cm),
+          thigh: seed('thigh', c?.thigh_cm),
+        });
+      })
+      .catch(() => { /* the screen still works, it just starts empty */ });
+  }, [session]);
+
   // live updates when the partner ticks, drinks or uploads
   useEffect(() => {
     if (!state?.id) return;
@@ -102,7 +150,6 @@ export default function App() {
   const live = !!state && dayNo >= 1 && dayNo <= 75;
 
   useEffect(() => {
-    setWeight(me?.weight_kg != null ? String(me.weight_kg) : '');
     setNotes(me?.notes || '');
     setName(me?.display_name && me.display_name !== 'Player' ? me.display_name : '');
   }, [state?.id, state?.day]);
@@ -123,6 +170,14 @@ export default function App() {
     setBusy(true); setMessage('');
     try { await fn(); } catch (e: any) { setMessage(e?.message || 'حصل خطأ'); }
     finally { setBusy(false); }
+  };
+
+  const parseNum = (value: string, label: string): number | null => {
+    const v = value.trim().replace(',', '.');
+    if (!v) return null;
+    const n = Number(v);
+    if (!isFinite(n)) throw new Error(`اكتب ${label} بأرقام`);
+    return n;
   };
 
   const doAuth = (signup: boolean) => act(async () => {
@@ -146,11 +201,28 @@ export default function App() {
     act(async () => { setState(await setWater(state.id, next)); });
   };
 
-  const saveBody = () => act(async () => {
+  const saveNotes = () => act(async () => {
     if (!state) return;
-    const w = weight.trim() ? Number(weight.trim().replace(',', '.')) : null;
-    if (w !== null && (!isFinite(w) || w < 20 || w > 400)) throw new Error('اكتب الوزن بالكيلو بشكل صحيح');
-    setState(await setMeasurements(state.id, w, notes.trim() || null));
+    setState(await setMeasurements(state.id, me?.weight_kg ?? null, notes.trim() || null));
+    setMessage('الملاحظات اتحفظت');
+  });
+
+  // weight is written twice on purpose: to the daily log so the partner sees it,
+  // and to body_metrics so it is kept as dated history.
+  const saveBody = () => act(async () => {
+    const weight = parseNum(form.weight, 'الوزن');
+    const height = parseNum(form.height, 'الطول');
+    const chest = parseNum(form.chest, 'الصدر');
+    const waist = parseNum(form.waist, 'الوسط');
+    const hips = parseNum(form.hips, 'الأرداف');
+    const arm = parseNum(form.arm, 'الذراع');
+    const thigh = parseNum(form.thigh, 'الفخذ');
+
+    if (state && live && weight !== null) {
+      setState(await setMeasurements(state.id, weight, me?.notes ?? null));
+    }
+    const next = await saveBodyMetrics({ weight, height, chest, waist, hips, arm, thigh });
+    setBody(next);
     setMessage('اتحفظ');
   });
 
@@ -194,6 +266,19 @@ export default function App() {
   };
 
   const reminders = () => act(async () => { setMessage(await enableReminders()); });
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || busy) return;
+    setDraft('');
+    setMessage('');
+    setChat((c) => [...c, { who: 'me', text }]);
+    setBusy(true);
+    const res = await askCoach(text);
+    setBusy(false);
+    if (res.ok) setChat((c) => [...c, { who: 'coach', text: res.reply }]);
+    else setChat((c) => [...c, { who: 'coach', text: COACH_ERROR[res.code] || COACH_ERROR.server }]);
+  };
 
   const header = (
     <View style={styles.topRow}>
@@ -308,6 +393,13 @@ export default function App() {
                 <View style={{ flex: 1 }}><Btn label="− كوب" onPress={() => addWater(-1)} ghost /></View>
               </View>
             </View>
+
+            <View style={styles.panel}>
+              <Text style={styles.title}>ملاحظات اليوم</Text>
+              <TextInput style={[styles.input, styles.area]} value={notes} onChangeText={setNotes} multiline
+                placeholder="النوم والطاقة والإجهاد..." placeholderTextColor="#777" />
+              <Btn label="حفظ الملاحظات" onPress={saveNotes} ghost />
+            </View>
           </>
         )}
 
@@ -324,14 +416,51 @@ export default function App() {
           </View>
         )}
 
-        {tab === 'التقدم' && (
-          <View style={styles.panel}>
-            <Text style={styles.title}>متابعة الجسم</Text>
-            <TextInput style={styles.input} value={weight} onChangeText={setWeight} keyboardType="decimal-pad" placeholder="وزنك بالكيلو" placeholderTextColor="#777" />
-            <Text style={styles.title}>ملاحظات اليوم</Text>
-            <TextInput style={[styles.input, styles.area]} value={notes} onChangeText={setNotes} multiline placeholder="النوم والطاقة والإجهاد..." placeholderTextColor="#777" />
-            <Btn label="حفظ" onPress={saveBody} />
-          </View>
+        {tab === 'الجسم' && (
+          <>
+            <View style={styles.panel}>
+              <Text style={styles.title}>قياسات الجسم</Text>
+              <Text style={styles.muted}>الوزن بالكيلو، والطول والقياسات بالسنتيمتر. بتتحفظ بتاريخ النهاردة.</Text>
+              <Text style={styles.fieldLabel}>الوزن (كجم)</Text>
+              <TextInput style={styles.input} value={form.weight} keyboardType="decimal-pad" placeholder="مثال 79.4" placeholderTextColor="#777"
+                onChangeText={(v) => setForm((f) => ({ ...f, weight: v }))} />
+              <Text style={styles.fieldLabel}>الطول (سم)</Text>
+              <TextInput style={styles.input} value={form.height} keyboardType="decimal-pad" placeholder="مثال 175" placeholderTextColor="#777"
+                onChangeText={(v) => setForm((f) => ({ ...f, height: v }))} />
+            </View>
+
+            <View style={styles.panel}>
+              <Text style={styles.title}>القياسات (سم)</Text>
+              {MEASURES.map(({ key, label }) => (
+                <View key={key} style={styles.measureRow}>
+                  <Text style={styles.measureLabel}>{label}</Text>
+                  <TextInput style={styles.measureInput} value={form[key]} keyboardType="decimal-pad" placeholder="—" placeholderTextColor="#666"
+                    onChangeText={(v) => setForm((f) => ({ ...f, [key]: v }))} />
+                </View>
+              ))}
+              <Btn label="حفظ القياسات" onPress={saveBody} />
+            </View>
+
+            {!!body?.history?.length && (
+              <View style={styles.panel}>
+                <Text style={styles.title}>آخر القياسات</Text>
+                {body.history.slice(0, 8).map((h, i) => {
+                  const prev = body.history[i + 1];
+                  const delta = prev && h.weight_kg != null && prev.weight_kg != null
+                    ? Number(h.weight_kg) - Number(prev.weight_kg) : null;
+                  return (
+                    <View key={h.measured_on} style={styles.histRow}>
+                      <Text style={styles.histDate}>{h.measured_on}</Text>
+                      <Text style={styles.histVal}>{h.weight_kg != null ? `${h.weight_kg} كجم` : '—'}</Text>
+                      <Text style={[styles.histDelta, { color: delta == null ? MUTED : delta <= 0 ? '#48D597' : RED }]}>
+                        {delta == null ? '' : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </>
         )}
 
         {tab === 'المنافسة' && (
@@ -371,11 +500,19 @@ export default function App() {
 
         {tab === 'المدرب' && (
           <View style={styles.panel}>
-            <Text style={styles.title}>DUO AI COACH</Text>
+            <Text style={styles.title}>كوتش DUO</Text>
             <Text style={styles.muted}>
-              المدرب الذكي محتاج خادم آمن بمفتاح مزود الذكاء الاصطناعي، ومفتاح زي ده مينفعش يتحط جوه التطبيق.
-              لما نضيف الخادم ده هيشتغل من هنا.
+              اسأل عن أكل أو تمرين أو نوم. بيرد عليك بالمصري، على أساس ١٨٠٠ كالوري و١٥٠ جرام بروتين و٤ أيام تمرين.
             </Text>
+            {chat.length === 0 && <Text style={styles.muted}>مثال: «عايز فطار فيه ٤٠ جرام بروتين»</Text>}
+            {chat.map((line, i) => (
+              <View key={i} style={[styles.bubble, line.who === 'me' ? styles.bubbleMe : styles.bubbleCoach]}>
+                <Text style={[styles.bubbleText, line.who === 'me' && { color: '#fff' }]}>{line.text}</Text>
+              </View>
+            ))}
+            <TextInput style={[styles.input, styles.area]} value={draft} onChangeText={setDraft} multiline
+              placeholder="اكتب سؤالك..." placeholderTextColor="#777" />
+            <Btn label={busy ? 'بيكتب...' : 'ابعت'} onPress={send} />
           </View>
         )}
 
@@ -402,11 +539,16 @@ export default function App() {
       </ScrollView>
 
       <View style={styles.tabBar}>
-        {TABS.map((t) => (
-          <TouchableOpacity key={t} style={styles.tab} onPress={() => setTab(t)}>
-            <Text style={[styles.tabText, tab === t && { color: RED }]}>{t}</Text>
-          </TouchableOpacity>
-        ))}
+        <View style={styles.tabBarInner}>
+          {TABS.map((t) => {
+            const active = tab === t;
+            return (
+              <TouchableOpacity key={t} style={[styles.tab, active && styles.tabActive]} onPress={() => setTab(t)}>
+                <Text numberOfLines={1} style={[styles.tabText, active && styles.tabTextActive]}>{t}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -452,7 +594,25 @@ const styles = StyleSheet.create({
   code: { color: '#fff', fontSize: 28, fontWeight: '900', letterSpacing: 6, textAlign: 'center' },
   message: { color: '#ff9aa2', fontSize: 13, lineHeight: 20 },
   foot: { color: '#555', fontSize: 10, textAlign: 'center', marginTop: 4, letterSpacing: 1 },
-  tabBar: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: LINE, paddingVertical: 9, backgroundColor: '#0d0d0d' },
-  tab: { flex: 1, alignItems: 'center' },
-  tabText: { color: MUTED, fontSize: 10, fontWeight: '700' },
+  fieldLabel: { color: '#c9c9c9', fontSize: 12, fontWeight: '700', marginTop: 2 },
+  measureRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 4 },
+  measureLabel: { color: '#fff', fontSize: 14, fontWeight: '700', width: 70, textAlign: 'right' },
+  measureInput: { flex: 1, backgroundColor: BG, borderRadius: 10, padding: 12, color: '#fff', borderWidth: 1, borderColor: '#393940', textAlign: 'right' },
+  histRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#26262b' },
+  histDate: { color: MUTED, fontSize: 12, flex: 1, textAlign: 'right' },
+  histVal: { color: '#fff', fontSize: 13, fontWeight: '700', width: 80, textAlign: 'right' },
+  histDelta: { fontSize: 12, fontWeight: '800', width: 46, textAlign: 'left' },
+  bubble: { borderRadius: 14, padding: 12, maxWidth: '92%' },
+  bubbleMe: { backgroundColor: '#3a2224', alignSelf: 'flex-end', borderWidth: 1, borderColor: '#5a2c30' },
+  bubbleCoach: { backgroundColor: BG, alignSelf: 'flex-start', borderWidth: 1, borderColor: LINE },
+  bubbleText: { color: '#e8e8e8', fontSize: 13.5, lineHeight: 22 },
+  tabBar: { backgroundColor: BG, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 10 },
+  tabBarInner: {
+    flexDirection: 'row', backgroundColor: '#141418', borderRadius: 18,
+    borderWidth: 1, borderColor: '#33333a', padding: 5, gap: 3,
+  },
+  tab: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 10, borderRadius: 13 },
+  tabActive: { backgroundColor: RED },
+  tabText: { color: MUTED, fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
+  tabTextActive: { color: '#fff', fontWeight: '900' },
 });
