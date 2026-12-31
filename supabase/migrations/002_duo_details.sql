@@ -8,6 +8,7 @@ alter table public.daily_logs add column if not exists water_cups int not null d
 alter table public.daily_logs add column if not exists weight_kg numeric(5,2);
 alter table public.daily_logs add column if not exists notes text;
 alter table public.daily_logs add column if not exists photo_path text;
+alter table public.daily_logs add column if not exists updated_at timestamptz not null default now();
 
 do $$ begin
   alter table public.daily_logs add constraint daily_logs_water_range check (water_cups between 0 and 40);
