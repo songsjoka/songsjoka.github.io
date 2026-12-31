@@ -9,6 +9,10 @@ export type Member = {
   status: string;
   is_me: boolean;
   tasks: Record<string, boolean>;
+  water_cups: number;
+  weight_kg: number | null;
+  notes: string | null;
+  photo_path: string | null;
 };
 
 export type ChallengeState = {
@@ -64,8 +68,55 @@ export async function setTask(challengeId: string, key: string, done: boolean): 
   return data as ChallengeState;
 }
 
+export async function setWater(challengeId: string, cups: number): Promise<ChallengeState> {
+  const { data, error } = await supabase.rpc('set_water', { p_challenge_id: challengeId, p_cups: cups });
+  if (error) throw error;
+  return data as ChallengeState;
+}
+
+export async function setMeasurements(
+  challengeId: string, weight: number | null, notes: string | null
+): Promise<ChallengeState> {
+  const { data, error } = await supabase.rpc('set_measurements', {
+    p_challenge_id: challengeId, p_weight: weight, p_notes: notes,
+  });
+  if (error) throw error;
+  return data as ChallengeState;
+}
+
+export async function setPhoto(challengeId: string, path: string | null): Promise<ChallengeState> {
+  const { data, error } = await supabase.rpc('set_photo', { p_challenge_id: challengeId, p_path: path });
+  if (error) throw error;
+  return data as ChallengeState;
+}
+
+export async function setDisplayName(name: string): Promise<void> {
+  const { error } = await supabase.rpc('set_display_name', { p_name: name });
+  if (error) throw error;
+}
+
 export async function loadState(challengeId: string): Promise<ChallengeState> {
   const { data, error } = await supabase.rpc('challenge_state', { p_challenge_id: challengeId });
   if (error) throw error;
   return data as ChallengeState;
+}
+
+/** Uploads into the caller's own folder; the bucket is private and RLS-enforced. */
+export async function uploadPhoto(userId: string, challengeId: string, blob: Blob): Promise<string> {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const path = `${userId}/${challengeId}/${stamp}-${Date.now()}.jpg`;
+  const { error } = await supabase.storage
+    .from('progress-photos')
+    .upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+  if (error) throw error;
+  return path;
+}
+
+/** Short-lived link for a private photo; the duo RLS policy is what lets a partner read it. */
+export async function signedPhotoUrl(path: string | null | undefined): Promise<string | null> {
+  if (!path) return null;
+  if (/^https?:\/\//i.test(path)) return path;
+  const { data, error } = await supabase.storage.from('progress-photos').createSignedUrl(path, 3600);
+  if (error) return null;
+  return data?.signedUrl ?? null;
 }
