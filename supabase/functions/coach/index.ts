@@ -61,19 +61,30 @@ async function pickModel(key: string): Promise<string | null> {
   }
 }
 
+const UPSTREAM_TIMEOUT_MS = 18000;
+
 async function askGemini(key: string, message: string, model: string) {
-  return await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM }] },
-        contents: [{ role: 'user', parts: [{ text: message }] }],
-        generationConfig: { temperature: 0.6, maxOutputTokens: 2048 },
-      }),
-    }
-  );
+  // Without this the request can hang until the platform kills it, and the
+  // browser sits on "typing" forever. Fail fast and try the next model.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), UPSTREAM_TIMEOUT_MS);
+  try {
+    return await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM }] },
+          contents: [{ role: 'user', parts: [{ text: message }] }],
+          generationConfig: { temperature: 0.6, maxOutputTokens: 2048 },
+        }),
+        signal: ctrl.signal,
+      }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 Deno.serve(async (req) => {
@@ -111,7 +122,13 @@ Deno.serve(async (req) => {
 
     let last = '';
     for (const model of models) {
-      const res = await askGemini(key, message, model);
+      let res: Response;
+      try {
+        res = await askGemini(key, message, model);
+      } catch (e) {
+        last = String(e).includes('abort') ? 'timeout' : 'network';
+        continue;
+      }
       if (res.ok) {
         const data = await res.json().catch(() => null);
         const text =
