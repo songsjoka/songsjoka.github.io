@@ -38,7 +38,7 @@ const SYSTEM = `انت «كوتش DUO» جوه تطبيق 75 هارد ديو.
 - لو السؤال بعيد عن التمرين والأكل والنوم والتزام التحدي، رجّعه للتحدي في سطر واحد.`;
 
 // Model names get retired; ask the API which ones exist rather than hard-coding.
-const FALLBACK = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+const FALLBACK = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'];
 
 async function pickModel(key: string): Promise<string | null> {
   try {
@@ -51,9 +51,16 @@ async function pickModel(key: string): Promise<string | null> {
       (m?.supportedGenerationMethods ?? []).includes('generateContent')
     );
     const usable = list.filter((m) => !/embed|image|tts|audio|live/i.test(String(m?.name ?? '')));
-    const flash = usable.find((m) => /flash/i.test(String(m.name)) && !/lite|thinking/i.test(String(m.name)))
-      ?? usable.find((m) => /flash/i.test(String(m.name)))
-      ?? usable[0];
+    // Prefer the highest numbered flash model; "latest" aliases can point at
+    // retired builds, which is what bit us once already.
+    const score = (n: string) => {
+      const hit = String(n).match(/gemini-(\d+(?:\.\d+)?)-flash/);
+      return hit ? parseFloat(hit[1]) : -1;
+    };
+    const ranked = usable
+      .filter((m) => /flash/i.test(String(m.name)) && !/lite|thinking/i.test(String(m.name)))
+      .sort((a, b) => score(b.name) - score(a.name));
+    const flash = ranked[0] ?? usable.find((m) => /flash/i.test(String(m.name))) ?? usable[0];
     const name = flash ? String(flash.name).replace(/^models\//, '') : '';
     return name || null;
   } catch {
@@ -139,10 +146,14 @@ Deno.serve(async (req) => {
       }
       const errText = await res.text().catch(() => '');
       last = `http ${res.status} ${errText.slice(0, 180)}`;
+      // Google's own quota refusal is not our bug and not the model's fault:
+      // stop trying models and tell the app the service is busy.
+      if (res.status === 429 || res.status === 503) { last = 'busy'; break; }
       // 400/403 mean the key or the model is the problem; try the next model only on 404
       if (res.status !== 404) break;
     }
 
+    if (last === 'busy') return reply({ error: 'busy' }, 429);
     return reply({ error: 'upstream', detail: last, chosen, tried: models }, 502);
   } catch (_e) {
     return reply({ error: 'server' }, 500);
