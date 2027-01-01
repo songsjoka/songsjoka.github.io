@@ -54,6 +54,7 @@ const COACH_ERROR: Record<string, string> = {
   auth: 'الجلسة انتهت. سجّل دخول تاني.',
   network: 'مفيش اتصال. جرّب تاني.',
   timeout: 'المدرب اتأخر في الرد. جرّب تاني.',
+  busy: 'خدمة المدرب مشغولة دلوقتي. جرّب تاني بعد شوية.',
   server: 'حصلت مشكلة في السيرفر. جرّب تاني بعد شوية.',
 };
 
@@ -187,7 +188,13 @@ export default function App() {
     else await signIn(email.trim(), password);
   });
 
-  const doStart = () => act(async () => { setState(await createChallenge(startDate.trim() || todayISO())); });
+  const doStart = () => act(async () => {
+    const raw = startDate.trim() || todayISO();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error('اكتب التاريخ بالشكل ده: 2027-01-01');
+    const parsed = new Date(`${raw}T00:00:00`);
+    if (isNaN(parsed.getTime())) throw new Error('التاريخ ده مش موجود. اكتبه بالشكل: 2027-01-01');
+    setState(await createChallenge(raw));
+  });
   const doJoin = () => act(async () => { setState(await joinChallenge(code.trim())); });
 
   const toggle = (key: string, on: boolean) => {
