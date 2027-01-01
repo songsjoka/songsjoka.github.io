@@ -165,9 +165,19 @@ export async function saveBodyMetrics(input: BodyInput): Promise<BodyState> {
 
 export type CoachResult = { ok: true; reply: string } | { ok: false; code: string };
 
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_resolve, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+  ]);
+}
+
 export async function askCoach(message: string): Promise<CoachResult> {
   try {
-    const { data, error } = await supabase.functions.invoke('coach', { body: { message } });
+    const { data, error } = await withTimeout(
+      supabase.functions.invoke('coach', { body: { message } }),
+      30000
+    );
     if (error) {
       const status = (error as any)?.context?.status;
       if (status === 429) return { ok: false, code: 'rate' };
@@ -179,7 +189,7 @@ export async function askCoach(message: string): Promise<CoachResult> {
     if (typeof reply === 'string' && reply.trim()) return { ok: true, reply: reply.trim() };
     const code = (data as any)?.error;
     return { ok: false, code: typeof code === 'string' ? code : 'server' };
-  } catch {
-    return { ok: false, code: 'network' };
+  } catch (e: any) {
+    return { ok: false, code: String(e?.message || '') === 'timeout' ? 'timeout' : 'network' };
   }
 }
