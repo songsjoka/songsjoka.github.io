@@ -48,15 +48,31 @@ export async function myChallenge(): Promise<ChallengeState | null> {
   return (data as ChallengeState) ?? null;
 }
 
+// The database speaks English. Anything a person can actually trigger gets a
+// plain Arabic line instead of the raw server text.
+const SERVER_AR: Record<string, string> = {
+  'start date is in the past': 'تاريخ البداية لازم يكون النهاردة أو بعد كده.',
+  'start date is too far away': 'تاريخ البداية بعيد أوي، أقصى حاجة ٣٠ يوم.',
+  'challenge is full': 'التحدي كامل بعضوين خلاص.',
+  'code not found': 'كود الدعوة مش صح.',
+  'no code': 'اكتب كود الدعوة الأول.',
+};
+
+function arError(e: any): never {
+  const msg = String(e?.message || '');
+  const hit = Object.keys(SERVER_AR).find((k) => msg.includes(k));
+  throw new Error(hit ? SERVER_AR[hit] : (msg || 'حصل خطأ'));
+}
+
 export async function createChallenge(startDate: string): Promise<ChallengeState> {
   const { data, error } = await supabase.rpc('create_challenge', { p_start_date: startDate });
-  if (error) throw error;
+  if (error) arError(error);
   return data as ChallengeState;
 }
 
 export async function joinChallenge(code: string): Promise<ChallengeState> {
   const { data, error } = await supabase.rpc('join_challenge', { p_code: code });
-  if (error) throw error;
+  if (error) arError(error);
   return data as ChallengeState;
 }
 
@@ -180,6 +196,16 @@ export async function askCoach(message: string): Promise<CoachResult> {
     );
     if (error) {
       const status = (error as any)?.context?.status;
+      // The body says which kind of refusal it was: our own cap, a missing key,
+      // or Google telling us its service is busy.
+      let code = '';
+      try {
+        const body = await (error as any)?.context?.json?.();
+        code = typeof body?.error === 'string' ? body.error : '';
+      } catch { /* body not readable: fall back to the status */ }
+      if (code === 'busy') return { ok: false, code: 'busy' };
+      if (code === 'nokey') return { ok: false, code: 'nokey' };
+      if (code === 'rate') return { ok: false, code: 'rate' };
       if (status === 429) return { ok: false, code: 'rate' };
       if (status === 503) return { ok: false, code: 'nokey' };
       if (status === 401) return { ok: false, code: 'auth' };
